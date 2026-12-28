@@ -3,48 +3,50 @@ package com.ludet.language_dna.speech
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
-import com.ludet.language_dna.network.WorkerRequestSigner
 import java.io.File
 
 /**
- * Plays synthesized MP3 speech audio with a lightweight on-disk cache so replaying
- * the same flashcard sentence doesn't re-bill ElevenLabs.
+ * Permanent on-device storage for synthesized sentence MP3 files inside app internal
+ * storage (`filesDir/tts_audio`), which Android never purges like `cacheDir`.
  */
-class TtsAudioPlayer(context: Context) {
-    private val cacheDir = File(context.cacheDir, "tts_audio_cache").apply { mkdirs() }
-    private var mediaPlayer: MediaPlayer? = null
+class PermanentAudioStore(context: Context) {
+    private val audioDir = File(context.filesDir, "tts_audio").apply { mkdirs() }
 
-    fun cacheFileFor(
-        text: String,
-        voiceId: String,
-        modelId: String,
-        languageCode: String
-    ): File {
-        val key = WorkerRequestSigner.sha256Hex("$voiceId|$modelId|$languageCode|$text")
-        return File(cacheDir, "$key.mp3")
+    fun fileNameForSentence(sentenceId: String): String {
+        val safeId = sentenceId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return "sentence_$safeId.mp3"
     }
 
-    fun getCachedAudio(
-        text: String,
-        voiceId: String,
-        modelId: String,
-        languageCode: String
-    ): File? {
-        val file = cacheFileFor(text, voiceId, modelId, languageCode)
-        return file.takeIf { it.exists() && it.length() > 0L }
+    fun getAudioFile(sentenceId: String, storedFileName: String?): File? {
+        val candidates = buildList {
+            if (!storedFileName.isNullOrBlank()) {
+                add(File(audioDir, storedFileName))
+            }
+            add(File(audioDir, fileNameForSentence(sentenceId)))
+        }
+        return candidates.firstOrNull { it.exists() && it.length() > 0L }
     }
 
-    fun saveToCache(
-        audioBytes: ByteArray,
-        text: String,
-        voiceId: String,
-        modelId: String,
-        languageCode: String
-    ): File {
-        val file = cacheFileFor(text, voiceId, modelId, languageCode)
+    fun saveAudio(sentenceId: String, audioBytes: ByteArray): Pair<String, File> {
+        val fileName = fileNameForSentence(sentenceId)
+        val file = File(audioDir, fileName)
         file.writeBytes(audioBytes)
-        return file
+        return fileName to file
     }
+
+    fun deleteAudio(sentenceId: String, storedFileName: String?) {
+        if (!storedFileName.isNullOrBlank()) {
+            runCatching { File(audioDir, storedFileName).delete() }
+        }
+        runCatching { File(audioDir, fileNameForSentence(sentenceId)).delete() }
+    }
+}
+
+/**
+ * Lightweight MediaPlayer wrapper for playing permanently stored MP3 sentence files.
+ */
+class TtsAudioPlayer {
+    private var mediaPlayer: MediaPlayer? = null
 
     fun playFile(
         file: File,

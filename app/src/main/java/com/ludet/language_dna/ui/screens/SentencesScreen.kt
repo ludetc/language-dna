@@ -57,9 +57,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.ludet.language_dna.data.CsvSentenceExporter
 import com.ludet.language_dna.data.LanguageFlagCatalog
+import com.ludet.language_dna.model.SentenceItem
 import com.ludet.language_dna.model.SentenceStatus
 import com.ludet.language_dna.model.UntranslatedSentence
 import com.ludet.language_dna.speech.NativeSpeechRecognizer
+import com.ludet.language_dna.speech.TranscriptPunctuator
+import com.ludet.language_dna.speech.TtsAudioPlayer
 import com.ludet.language_dna.ui.LanguageDnaState
 import com.ludet.language_dna.ui.SentencesTab
 
@@ -120,12 +123,28 @@ private fun TranslatedSentencesSection(
     activeLangFlag: String
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val audioPlayer = remember { TtsAudioPlayer() }
+    val activeLang = state.activeTargetLanguage
     val langSentences = state.sentencesForActiveLanguage()
 
     var selectedStatusFilter by remember { mutableStateOf<SentenceStatus?>(null) }
     var importFeedback by remember { mutableStateOf<String?>(null) }
     var showPasteCsvBox by remember { mutableStateOf(false) }
     var csvTextInput by remember { mutableStateOf("") }
+    var playingSentenceId by remember { mutableStateOf<String?>(null) }
+    var generatingSentenceId by remember { mutableStateOf<String?>(null) }
+    var audioErrorMessage by remember { mutableStateOf<String?>(null) }
+    var sentenceToDelete by remember { mutableStateOf<SentenceItem?>(null) }
+
+    DisposableEffect(audioPlayer) {
+        onDispose { audioPlayer.release() }
+    }
+
+    fun stopAudio() {
+        audioPlayer.stop()
+        playingSentenceId = null
+    }
 
     val csvFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -280,9 +299,21 @@ private fun TranslatedSentencesSection(
                     )
                 }
             }
+            audioErrorMessage?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
 
         items(filteredSentences, key = { it.id }) { sentence ->
+            val storedFile = state.getStoredAudioFile(sentence)
+            val isThisPlaying = playingSentenceId == sentence.id
+            val isThisGenerating = generatingSentenceId == sentence.id
+
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -320,9 +351,132 @@ private fun TranslatedSentencesSection(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline
                     )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = {
+                                if (isThisPlaying) {
+                                    stopAudio()
+                                    return@TextButton
+                                }
+                                stopAudio()
+                                audioErrorMessage = null
+
+                                if (storedFile != null) {
+                                    audioPlayer.playFile(
+                                        file = storedFile,
+                                        onPlaybackStarted = { playingSentenceId = sentence.id },
+                                        onPlaybackCompleted = {
+                                            if (playingSentenceId == sentence.id) {
+                                                playingSentenceId = null
+                                            }
+                                        },
+                                        onError = { msg ->
+                                            if (playingSentenceId == sentence.id) {
+                                                playingSentenceId = null
+                                            }
+                                            audioErrorMessage = msg
+                                        }
+                                    )
+                                    return@TextButton
+                                }
+
+                                if (!state.isWorkerConfigured) {
+                                    audioErrorMessage = "Configure your Cloudflare Worker URL and App Auth Secret in Settings first."
+                                    return@TextButton
+                                }
+
+                                generatingSentenceId = sentence.id
+                                scope.launch {
+                                    state.ensureSentenceAudio(
+                                        sentence = sentence,
+                                        targetLanguage = activeLang
+                                    ).onSuccess { savedFile ->
+                                        generatingSentenceId = null
+                                        audioPlayer.playFile(
+                                            file = savedFile,
+                                            onPlaybackStarted = { playingSentenceId = sentence.id },
+                                            onPlaybackCompleted = {
+                                                if (playingSentenceId == sentence.id) {
+                                                    playingSentenceId = null
+                                                }
+                                            },
+                                            onError = { msg ->
+                                                if (playingSentenceId == sentence.id) {
+                                                    playingSentenceId = null
+                                                }
+                                                audioErrorMessage = msg
+                                            }
+                                        )
+                                    }.onFailure { err ->
+                                        generatingSentenceId = null
+                                        audioErrorMessage = err.localizedMessage ?: "Failed to generate speech."
+                                    }
+                                }
+                            },
+                            enabled = generatingSentenceId == null,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text(
+                                when {
+                                    isThisGenerating -> "⏳ Saving audio…"
+                                    isThisPlaying -> "⏹️ Stop"
+                                    storedFile != null -> "🔊 Listen"
+                                    else -> "🔊 Generate & Listen"
+                                }
+                            )
+                        }
+
+                        TextButton(
+                            onClick = { sentenceToDelete = sentence },
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text("Remove")
+                        }
+                    }
                 }
             }
         }
+    }
+
+    sentenceToDelete?.let { item ->
+        AlertDialog(
+            onDismissRequest = { sentenceToDelete = null },
+            title = { Text("Remove Sentence?") },
+            text = {
+                Text(
+                    "Remove \"${item.targetText}\" (${item.nativeText}) and its saved audio from $activeLangName?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (playingSentenceId == item.id) {
+                            stopAudio()
+                        }
+                        state.removeSentence(item.id)
+                        sentenceToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { sentenceToDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -353,7 +507,7 @@ private fun VoiceCaptureUntranslatedSection(
     val latestTargetLangName by rememberUpdatedState(activeLang.name)
 
     fun handleRecognizedTranscript(text: String) {
-        val clean = text.trim()
+        val clean = TranscriptPunctuator.format(text, localeTag)
         if (clean.isEmpty()) return
         if (latestAutoSave) {
             val added = state.addUntranslatedSentence(
@@ -631,7 +785,7 @@ private fun VoiceCaptureUntranslatedSection(
                     }
 
                     Text(
-                        text = "Translate these sentences automatically with GPT via your Worker, or export them to CSV.",
+                        text = "Translate with GPT and save ElevenLabs speech permanently on your phone, or export to CSV.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -648,9 +802,13 @@ private fun VoiceCaptureUntranslatedSection(
                             exportFeedback = null
                             scope.launch {
                                 state.translateAllUntranslated()
-                                    .onSuccess { count ->
+                                    .onSuccess { summary ->
                                         isExportError = false
-                                        exportFeedback = "Translated and moved $count sentence(s) to your Study Deck!"
+                                        exportFeedback = if (summary.audioFailedCount > 0) {
+                                            "Translated ${summary.translatedCount} sentence(s); saved ${summary.audioSavedCount} audio clip(s) (${summary.audioFailedCount} will generate on first play)."
+                                        } else {
+                                            "Translated ${summary.translatedCount} sentence(s) & saved ${summary.audioSavedCount} audio clip(s) on phone!"
+                                        }
                                     }
                                     .onFailure { err ->
                                         isExportError = true
@@ -664,9 +822,9 @@ private fun VoiceCaptureUntranslatedSection(
                     ) {
                         Text(
                             if (isBatchTranslating) {
-                                "⏳ Translating with GPT…"
+                                "⏳ Translating & saving speech…"
                             } else {
-                                "✨ Translate All with AI (${state.untranslatedSentences.size})"
+                                "✨ Translate All + Save Speech (${state.untranslatedSentences.size})"
                             }
                         )
                     }
@@ -842,10 +1000,12 @@ private fun VoiceCaptureUntranslatedSection(
         val sourceName = item.nativeLanguage.ifBlank { state.nativeLanguageName }
         var translationDraft by remember(item.id) { mutableStateOf("") }
         var isTranslatingSingle by remember(item.id) { mutableStateOf(false) }
+        var isSavingWithAudio by remember(item.id) { mutableStateOf(false) }
         var translationError by remember(item.id) { mutableStateOf<String?>(null) }
+        val isBusy = isTranslatingSingle || isSavingWithAudio
 
         AlertDialog(
-            onDismissRequest = { if (!isTranslatingSingle) translatingSentence = null },
+            onDismissRequest = { if (!isBusy) translatingSentence = null },
             title = { Text("Add $targetName Translation") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -875,7 +1035,7 @@ private fun VoiceCaptureUntranslatedSection(
                                 isTranslatingSingle = false
                             }
                         },
-                        enabled = !isTranslatingSingle,
+                        enabled = !isBusy,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(if (isTranslatingSingle) "⏳ Translating…" else "✨ Auto-Translate with GPT")
@@ -888,6 +1048,7 @@ private fun VoiceCaptureUntranslatedSection(
                         },
                         label = { Text("$targetName translation") },
                         minLines = 2,
+                        enabled = !isBusy,
                         modifier = Modifier.fillMaxWidth()
                     )
                     translationError?.let { err ->
@@ -902,18 +1063,34 @@ private fun VoiceCaptureUntranslatedSection(
             confirmButton = {
                 Button(
                     onClick = {
-                        state.promoteUntranslatedSentence(item.id, translationDraft)
-                        translatingSentence = null
+                        isSavingWithAudio = true
+                        translationError = null
+                        scope.launch {
+                            val result = state.promoteUntranslatedSentenceWithAudio(
+                                id = item.id,
+                                targetText = translationDraft
+                            )
+                            isSavingWithAudio = false
+                            if (result.promoted) {
+                                isExportError = !result.audioSaved && result.audioError != null
+                                exportFeedback = when {
+                                    result.audioSaved -> "Saved translation & ElevenLabs audio permanently on phone."
+                                    result.audioError != null -> "Saved translation (audio will retry on first play: ${result.audioError})."
+                                    else -> "Moved translation to Study Deck."
+                                }
+                                translatingSentence = null
+                            }
+                        }
                     },
-                    enabled = translationDraft.isNotBlank() && !isTranslatingSingle
+                    enabled = translationDraft.isNotBlank() && !isBusy
                 ) {
-                    Text("Move to Study Deck")
+                    Text(if (isSavingWithAudio) "⏳ Saving Audio…" else "Save to Study Deck")
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = { translatingSentence = null },
-                    enabled = !isTranslatingSingle
+                    enabled = !isBusy
                 ) {
                     Text("Cancel")
                 }

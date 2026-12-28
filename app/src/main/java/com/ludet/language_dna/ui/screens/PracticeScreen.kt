@@ -26,7 +26,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ludet.language_dna.model.StudyMode
@@ -40,9 +39,8 @@ fun PracticeScreen(
     state: LanguageDnaState,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val audioPlayer = remember(context) { TtsAudioPlayer(context) }
+    val audioPlayer = remember { TtsAudioPlayer() }
 
     val activeLang = state.activeTargetLanguage
     val allSentences = state.sentencesForActiveLanguage()
@@ -184,27 +182,20 @@ fun PracticeScreen(
                     )
                 }
 
-                // ElevenLabs TTS Play Button (proxied via Cloudflare Worker, cached on-device)
+                // ElevenLabs TTS Play Button (plays permanently stored local audio; only calls ElevenLabs if missing)
+                val storedAudioFile = state.getStoredAudioFile(currentSentence)
                 OutlinedButton(
                     onClick = {
                         if (isPlayingSpeech) {
                             stopSpeechPlayback()
                             return@OutlinedButton
                         }
-                        val voiceId = state.effectiveVoiceIdFor(activeLang)
-                        val modelId = state.elevenLabsModelId
-                        val cachedFile = audioPlayer.getCachedAudio(
-                            text = currentSentence.targetText,
-                            voiceId = voiceId,
-                            modelId = modelId,
-                            languageCode = activeLang.code
-                        )
 
-                        if (cachedFile != null) {
+                        if (storedAudioFile != null) {
                             speechStatusMessage = null
                             isSpeechError = false
                             audioPlayer.playFile(
-                                file = cachedFile,
+                                file = storedAudioFile,
                                 onPlaybackStarted = { isPlayingSpeech = true },
                                 onPlaybackCompleted = { isPlayingSpeech = false },
                                 onError = { msg ->
@@ -227,17 +218,10 @@ fun PracticeScreen(
                         speechStatusMessage = null
 
                         scope.launch {
-                            state.synthesizeTargetSpeech(
-                                text = currentSentence.targetText,
+                            state.ensureSentenceAudio(
+                                sentence = currentSentence,
                                 targetLanguage = activeLang
-                            ).onSuccess { audioBytes ->
-                                val savedFile = audioPlayer.saveToCache(
-                                    audioBytes = audioBytes,
-                                    text = currentSentence.targetText,
-                                    voiceId = voiceId,
-                                    modelId = modelId,
-                                    languageCode = activeLang.code
-                                )
+                            ).onSuccess { savedFile ->
                                 isGeneratingSpeech = false
                                 audioPlayer.playFile(
                                     file = savedFile,
@@ -261,9 +245,10 @@ fun PracticeScreen(
                 ) {
                     Text(
                         when {
-                            isGeneratingSpeech -> "⏳ Generating ${activeLang.name} speech…"
+                            isGeneratingSpeech -> "⏳ Generating & saving ${activeLang.name} speech…"
                             isPlayingSpeech -> "⏹️ Stop Audio"
-                            else -> "🔊 Play ${activeLang.name} Speech"
+                            storedAudioFile != null -> "🔊 Play ${activeLang.name} Speech"
+                            else -> "🔊 Generate & Save ${activeLang.name} Speech"
                         }
                     )
                 }

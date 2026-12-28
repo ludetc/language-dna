@@ -9,6 +9,7 @@ import com.ludet.language_dna.BuildConfig
 import com.ludet.language_dna.data.CsvSentenceExporter
 import com.ludet.language_dna.data.CsvSentenceParser
 import com.ludet.language_dna.data.LanguageFlagCatalog
+import com.ludet.language_dna.data.LocalStateSerializer
 import com.ludet.language_dna.model.LanguageProfile
 import com.ludet.language_dna.model.SentenceItem
 import com.ludet.language_dna.model.SentenceStatus
@@ -17,9 +18,23 @@ import com.ludet.language_dna.model.StudyMode
 import com.ludet.language_dna.model.UntranslatedSentence
 import com.ludet.language_dna.network.WorkerAiClient
 import com.ludet.language_dna.network.WorkerHealthInfo
+import com.ludet.language_dna.speech.PermanentAudioStore
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
+
+data class BatchTranslationSummary(
+    val translatedCount: Int,
+    val audioSavedCount: Int,
+    val audioFailedCount: Int
+)
+
+data class PromotionAudioResult(
+    val promoted: Boolean,
+    val audioSaved: Boolean,
+    val audioError: String? = null
+)
 
 enum class AppDestination(val label: String) {
     DASHBOARD("Home"),
@@ -36,6 +51,7 @@ enum class SentencesTab(val label: String) {
 
 class LanguageDnaState(context: Context) {
     private val prefs = context.getSharedPreferences("language_dna_prefs", Context.MODE_PRIVATE)
+    private val audioStore = PermanentAudioStore(context)
 
     var currentDestination by mutableStateOf(AppDestination.DASHBOARD)
     var selectedStudyMode by mutableStateOf(StudyMode.STANDARD_REVIEW)
@@ -75,60 +91,23 @@ class LanguageDnaState(context: Context) {
     val isWorkerConfigured: Boolean
         get() = workerBaseUrl.isNotBlank() && workerAppSecret.isNotBlank()
 
-    val targetLanguages = mutableStateListOf(
-        LanguageProfile(id = "es", name = "Spanish", code = "es", flagEmoji = "🇪🇸"),
-        LanguageProfile(id = "fr", name = "French", code = "fr", flagEmoji = "🇫🇷"),
-        LanguageProfile(id = "de", name = "German", code = "de", flagEmoji = "🇩🇪")
-    )
+    val targetLanguages = mutableStateListOf<LanguageProfile>()
 
-    var activeTargetLanguageId by mutableStateOf("es")
+    private var _activeTargetLanguageId by mutableStateOf("es")
+    var activeTargetLanguageId: String
+        get() = _activeTargetLanguageId
+        set(value) {
+            if (_activeTargetLanguageId != value) {
+                _activeTargetLanguageId = value
+                prefs.edit().putString(KEY_ACTIVE_TARGET_LANGUAGE_ID, value).apply()
+            }
+        }
 
     val activeTargetLanguage: LanguageProfile
         get() = targetLanguages.firstOrNull { it.id == activeTargetLanguageId }
             ?: targetLanguages.first()
 
-    val sentences = mutableStateListOf(
-        SentenceItem(
-            id = "sample-es-1",
-            targetLanguageId = "es",
-            nativeText = "Where is the train station?",
-            targetText = "¿Dónde está la estación de tren?",
-            status = SentenceStatus.FAMILIAR,
-            totalAttempts = 4,
-            correctAnswers = 3,
-            incorrectAnswers = 1,
-            separateSessionsCount = 2,
-            recentConfidence = 0.8f,
-            longTermConfidence = 0.45f
-        ),
-        SentenceItem(
-            id = "sample-es-2",
-            targetLanguageId = "es",
-            nativeText = "I would like a cup of coffee, please.",
-            targetText = "Me gustaría una taza de café, por favor.",
-            status = SentenceStatus.LEARNING,
-            totalAttempts = 2,
-            correctAnswers = 1,
-            incorrectAnswers = 1,
-            separateSessionsCount = 1,
-            recentConfidence = 0.5f,
-            longTermConfidence = 0.2f
-        ),
-        SentenceItem(
-            id = "sample-es-3",
-            targetLanguageId = "es",
-            nativeText = "Can you speak a little slower?",
-            targetText = "¿Puedes hablar un poco más despacio?",
-            status = SentenceStatus.NEW
-        ),
-        SentenceItem(
-            id = "sample-fr-1",
-            targetLanguageId = "fr",
-            nativeText = "Where is the train station?",
-            targetText = "Où est la gare ?",
-            status = SentenceStatus.NEW
-        )
-    )
+    val sentences = mutableStateListOf<SentenceItem>()
 
     val sessionHistory = mutableStateListOf(
         SessionSummary(
@@ -178,7 +157,7 @@ class LanguageDnaState(context: Context) {
         if (index == -1) return
         val trimmed = voiceId.trim()
         targetLanguages[index] = targetLanguages[index].copy(elevenLabsVoiceId = trimmed)
-        persistLanguageVoiceOverrides()
+        persistTargetLanguages()
     }
 
     private fun createWorkerClient(): WorkerAiClient = WorkerAiClient(
@@ -203,12 +182,16 @@ class LanguageDnaState(context: Context) {
         )
     }
 
-    suspend fun translateAllUntranslated(): Result<Int> = runCatching {
+    suspend fun translateAllUntranslated(): Result<BatchTranslationSummary> = runCatching {
         val snapshot = untranslatedSentences.toList()
-        if (snapshot.isEmpty()) return@runCatching 0
+        if (snapshot.isEmpty()) {
+            return@runCatching BatchTranslationSummary(0, 0, 0)
+        }
 
         val client = createWorkerClient()
         var promotedCount = 0
+        var audioSavedCount = 0
+        var audioFailedCount = 0
 
         val grouped = snapshot.groupBy { item ->
             val src = item.nativeLanguage.ifBlank { nativeLanguageName }
@@ -226,26 +209,85 @@ class LanguageDnaState(context: Context) {
                     targetLanguage = targetLang
                 )
                 chunk.zip(translations).forEach { (item, translated) ->
-                    if (translated.isNotBlank() && promoteUntranslatedSentence(item.id, translated)) {
+                    val promoted = promoteUntranslatedSentenceInternal(item.id, translated)
+                    if (promoted != null) {
                         promotedCount++
+                        val targetProfile = targetLanguages.firstOrNull { it.id == promoted.targetLanguageId }
+                            ?: activeTargetLanguage
+                        val audioResult = generateAndStoreSentenceAudio(promoted, targetProfile, client)
+                        if (audioResult.isSuccess) {
+                            audioSavedCount++
+                        } else {
+                            audioFailedCount++
+                        }
                     }
                 }
             }
         }
-        promotedCount
+        BatchTranslationSummary(
+            translatedCount = promotedCount,
+            audioSavedCount = audioSavedCount,
+            audioFailedCount = audioFailedCount
+        )
     }
 
-    suspend fun synthesizeTargetSpeech(
-        text: String,
+    suspend fun promoteUntranslatedSentenceWithAudio(
+        id: String,
+        targetText: String
+    ): PromotionAudioResult {
+        val promoted = promoteUntranslatedSentenceInternal(id, targetText)
+            ?: return PromotionAudioResult(promoted = false, audioSaved = false)
+
+        if (!isWorkerConfigured) {
+            return PromotionAudioResult(promoted = true, audioSaved = false)
+        }
+
+        val targetProfile = targetLanguages.firstOrNull { it.id == promoted.targetLanguageId }
+            ?: activeTargetLanguage
+        val audioResult = generateAndStoreSentenceAudio(promoted, targetProfile)
+        return if (audioResult.isSuccess) {
+            PromotionAudioResult(promoted = true, audioSaved = true)
+        } else {
+            PromotionAudioResult(
+                promoted = true,
+                audioSaved = false,
+                audioError = audioResult.exceptionOrNull()?.localizedMessage
+            )
+        }
+    }
+
+    fun getStoredAudioFile(sentence: SentenceItem): File? =
+        audioStore.getAudioFile(sentence.id, sentence.audioFileName)
+
+    suspend fun ensureSentenceAudio(
+        sentence: SentenceItem,
         targetLanguage: LanguageProfile = activeTargetLanguage
-    ): Result<ByteArray> = runCatching {
-        createWorkerClient().synthesizeSpeech(
-            text = text,
+    ): Result<File> {
+        getStoredAudioFile(sentence)?.let { existing ->
+            return Result.success(existing)
+        }
+        return generateAndStoreSentenceAudio(sentence, targetLanguage)
+    }
+
+    private suspend fun generateAndStoreSentenceAudio(
+        sentence: SentenceItem,
+        targetLanguage: LanguageProfile,
+        client: WorkerAiClient = createWorkerClient()
+    ): Result<File> = runCatching {
+        val audioBytes = client.synthesizeSpeech(
+            text = sentence.targetText,
             voiceId = effectiveVoiceIdFor(targetLanguage),
             modelId = elevenLabsModelId,
             languageCode = targetLanguage.code,
             languageName = targetLanguage.name
         )
+        val (fileName, savedFile) = audioStore.saveAudio(sentence.id, audioBytes)
+        val idx = sentences.indexOfFirst { it.id == sentence.id }
+        if (idx != -1 && sentences[idx].audioFileName != fileName) {
+            sentences[idx] = sentences[idx].copy(audioFileName = fileName)
+            persistSentences()
+        }
+        savedFile
     }
 
     fun addTargetLanguage(name: String, code: String, flagEmoji: String = "🌐", voiceId: String = "") {
@@ -270,16 +312,18 @@ class LanguageDnaState(context: Context) {
             elevenLabsVoiceId = voiceId.trim()
         )
         targetLanguages.add(profile)
+        persistTargetLanguages()
         activeTargetLanguageId = profile.id
-        if (profile.elevenLabsVoiceId.isNotBlank()) {
-            persistLanguageVoiceOverrides()
-        }
     }
 
     fun removeTargetLanguage(languageId: String) {
         if (targetLanguages.size <= 1) return
+        val removedSentences = sentences.filter { it.targetLanguageId == languageId }
+        removedSentences.forEach { audioStore.deleteAudio(it.id, it.audioFileName) }
         targetLanguages.removeAll { it.id == languageId }
         sentences.removeAll { it.targetLanguageId == languageId }
+        persistTargetLanguages()
+        persistSentences()
         if (activeTargetLanguageId == languageId) {
             activeTargetLanguageId = targetLanguages.first().id
         }
@@ -308,6 +352,9 @@ class LanguageDnaState(context: Context) {
                 addedCount++
             }
         }
+        if (addedCount > 0) {
+            persistSentences()
+        }
         return addedCount
     }
 
@@ -330,13 +377,15 @@ class LanguageDnaState(context: Context) {
             flagEmoji = resolvedFlag
         )
         targetLanguages.add(newProfile)
+        persistTargetLanguages()
         return newProfile.id
     }
 
     val untranslatedSentences = mutableStateListOf<UntranslatedSentence>()
 
     init {
-        loadLanguageVoiceOverrides()
+        loadTargetLanguages()
+        loadSentences()
         loadUntranslatedSentences()
     }
 
@@ -391,30 +440,35 @@ class LanguageDnaState(context: Context) {
         }
     }
 
-    fun promoteUntranslatedSentence(id: String, targetText: String): Boolean {
+    fun promoteUntranslatedSentence(id: String, targetText: String): Boolean =
+        promoteUntranslatedSentenceInternal(id, targetText) != null
+
+    private fun promoteUntranslatedSentenceInternal(id: String, targetText: String): SentenceItem? {
         val cleanTarget = targetText.trim()
-        if (cleanTarget.isEmpty()) return false
-        val item = untranslatedSentences.firstOrNull { it.id == id } ?: return false
+        if (cleanTarget.isEmpty()) return null
+        val item = untranslatedSentences.firstOrNull { it.id == id } ?: return null
         val targetLangId = resolveLanguageId(item.targetLanguageName.ifBlank { null })
 
-        val alreadyExists = sentences.any {
+        val existing = sentences.firstOrNull {
             it.targetLanguageId == targetLangId &&
                 it.targetText.equals(cleanTarget, ignoreCase = true)
         }
-        if (!alreadyExists) {
-            sentences.add(
-                0,
-                SentenceItem(
-                    id = UUID.randomUUID().toString(),
-                    targetLanguageId = targetLangId,
-                    nativeText = item.nativeText,
-                    targetText = cleanTarget,
-                    status = SentenceStatus.NEW
-                )
+        val promotedItem = if (existing != null) {
+            existing
+        } else {
+            val created = SentenceItem(
+                id = UUID.randomUUID().toString(),
+                targetLanguageId = targetLangId,
+                nativeText = item.nativeText,
+                targetText = cleanTarget,
+                status = SentenceStatus.NEW
             )
+            sentences.add(0, created)
+            persistSentences()
+            created
         }
         removeUntranslatedSentence(id)
-        return true
+        return promotedItem
     }
 
     fun exportUntranslatedCsv(): String = CsvSentenceExporter.exportUntranslated(
@@ -460,6 +514,35 @@ class LanguageDnaState(context: Context) {
         prefs.edit().putString(KEY_UNTRANSLATED_SENTENCES, array.toString()).apply()
     }
 
+    fun removeSentence(sentenceId: String): Boolean {
+        val target = sentences.firstOrNull { it.id == sentenceId } ?: return false
+        audioStore.deleteAudio(target.id, target.audioFileName)
+        val removed = sentences.removeAll { it.id == sentenceId }
+        if (removed) {
+            persistSentences()
+        }
+        return removed
+    }
+
+    fun resetAllProgress() {
+        for (i in sentences.indices) {
+            sentences[i] = sentences[i].copy(
+                status = SentenceStatus.NEW,
+                totalAttempts = 0,
+                correctAnswers = 0,
+                incorrectAnswers = 0,
+                separateSessionsCount = 0,
+                lastTestedEpochMs = null,
+                longestGapMs = 0L,
+                recentConfidence = 0f,
+                longTermConfidence = 0f,
+                recentlyForgotten = false
+            )
+        }
+        sessionHistory.clear()
+        persistSentences()
+    }
+
     fun recordAttempt(sentenceId: String, isCorrect: Boolean) {
         val index = sentences.indexOfFirst { it.id == sentenceId }
         if (index == -1) return
@@ -484,9 +567,54 @@ class LanguageDnaState(context: Context) {
             lastTestedEpochMs = System.currentTimeMillis(),
             recentlyForgotten = !isCorrect && item.status != SentenceStatus.NEW
         )
+        persistSentences()
     }
 
-    private fun loadLanguageVoiceOverrides() {
+    private fun loadTargetLanguages() {
+        val raw = prefs.getString(KEY_TARGET_LANGUAGES, null)
+        val loaded = raw?.let { LocalStateSerializer.decodeLanguages(it) }
+        if (!loaded.isNullOrEmpty()) {
+            targetLanguages.addAll(loaded)
+        } else {
+            targetLanguages.addAll(defaultTargetLanguages())
+            // Migrate any previously saved per-language voice IDs
+            applyLegacyVoiceOverrides()
+            persistTargetLanguages()
+        }
+
+        val savedActiveId = prefs.getString(KEY_ACTIVE_TARGET_LANGUAGE_ID, null)
+        _activeTargetLanguageId = if (savedActiveId != null && targetLanguages.any { it.id == savedActiveId }) {
+            savedActiveId
+        } else {
+            targetLanguages.first().id
+        }
+    }
+
+    private fun persistTargetLanguages() {
+        val encoded = LocalStateSerializer.encodeLanguages(targetLanguages.toList())
+        prefs.edit().putString(KEY_TARGET_LANGUAGES, encoded).apply()
+    }
+
+    private fun loadSentences() {
+        val raw = prefs.getString(KEY_SENTENCES, null)
+        if (raw != null) {
+            val loaded = LocalStateSerializer.decodeSentences(raw)
+            if (loaded != null) {
+                sentences.addAll(loaded)
+                return
+            }
+        }
+        val validLangIds = targetLanguages.map { it.id }.toSet()
+        sentences.addAll(defaultSampleSentences().filter { it.targetLanguageId in validLangIds })
+        persistSentences()
+    }
+
+    private fun persistSentences() {
+        val encoded = LocalStateSerializer.encodeSentences(sentences.toList())
+        prefs.edit().putString(KEY_SENTENCES, encoded).apply()
+    }
+
+    private fun applyLegacyVoiceOverrides() {
         val raw = prefs.getString(KEY_LANGUAGE_VOICE_OVERRIDES, null) ?: return
         runCatching {
             val obj = JSONObject(raw)
@@ -500,26 +628,68 @@ class LanguageDnaState(context: Context) {
         }
     }
 
-    private fun persistLanguageVoiceOverrides() {
-        val obj = JSONObject()
-        for (lang in targetLanguages) {
-            if (lang.elevenLabsVoiceId.isNotBlank()) {
-                obj.put(lang.id, lang.elevenLabsVoiceId.trim())
-            }
-        }
-        prefs.edit().putString(KEY_LANGUAGE_VOICE_OVERRIDES, obj.toString()).apply()
-    }
-
     companion object {
         private const val KEY_NATIVE_LANGUAGE = "native_language"
         private const val KEY_WORKER_BASE_URL = "worker_base_url"
         private const val KEY_WORKER_APP_SECRET = "worker_app_secret"
         private const val KEY_ELEVENLABS_VOICE_ID = "elevenlabs_voice_id"
         private const val KEY_ELEVENLABS_MODEL_ID = "elevenlabs_model_id"
+        private const val KEY_TARGET_LANGUAGES = "target_languages_json"
+        private const val KEY_ACTIVE_TARGET_LANGUAGE_ID = "active_target_language_id"
+        private const val KEY_SENTENCES = "sentences_json"
         private const val KEY_LANGUAGE_VOICE_OVERRIDES = "language_voice_overrides_json"
         private const val KEY_UNTRANSLATED_SENTENCES = "untranslated_sentences_json"
 
         const val DEFAULT_ELEVENLABS_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"
         const val DEFAULT_ELEVENLABS_MODEL_ID = "eleven_v4"
+
+        private fun defaultTargetLanguages(): List<LanguageProfile> = listOf(
+            LanguageProfile(id = "es", name = "Spanish", code = "es", flagEmoji = "🇪🇸"),
+            LanguageProfile(id = "fr", name = "French", code = "fr", flagEmoji = "🇫🇷"),
+            LanguageProfile(id = "de", name = "German", code = "de", flagEmoji = "🇩🇪")
+        )
+
+        private fun defaultSampleSentences(): List<SentenceItem> = listOf(
+            SentenceItem(
+                id = "sample-es-1",
+                targetLanguageId = "es",
+                nativeText = "Where is the train station?",
+                targetText = "¿Dónde está la estación de tren?",
+                status = SentenceStatus.FAMILIAR,
+                totalAttempts = 4,
+                correctAnswers = 3,
+                incorrectAnswers = 1,
+                separateSessionsCount = 2,
+                recentConfidence = 0.8f,
+                longTermConfidence = 0.45f
+            ),
+            SentenceItem(
+                id = "sample-es-2",
+                targetLanguageId = "es",
+                nativeText = "I would like a cup of coffee, please.",
+                targetText = "Me gustaría una taza de café, por favor.",
+                status = SentenceStatus.LEARNING,
+                totalAttempts = 2,
+                correctAnswers = 1,
+                incorrectAnswers = 1,
+                separateSessionsCount = 1,
+                recentConfidence = 0.5f,
+                longTermConfidence = 0.2f
+            ),
+            SentenceItem(
+                id = "sample-es-3",
+                targetLanguageId = "es",
+                nativeText = "Can you speak a little slower?",
+                targetText = "¿Puedes hablar un poco más despacio?",
+                status = SentenceStatus.NEW
+            ),
+            SentenceItem(
+                id = "sample-fr-1",
+                targetLanguageId = "fr",
+                nativeText = "Where is the train station?",
+                targetText = "Où est la gare ?",
+                status = SentenceStatus.NEW
+            )
+        )
     }
 }

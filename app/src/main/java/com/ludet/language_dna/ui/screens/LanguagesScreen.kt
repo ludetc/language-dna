@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -54,6 +55,7 @@ fun LanguagesScreen(
     var flagManuallyEdited by remember { mutableStateOf(false) }
     var showFlagLookupDialog by remember { mutableStateOf(false) }
     var editingVoiceLanguage by remember { mutableStateOf<LanguageProfile?>(null) }
+    var languageToRemove by remember { mutableStateOf<LanguageProfile?>(null) }
 
     Column(
         modifier = modifier
@@ -170,7 +172,7 @@ fun LanguagesScreen(
                                 }
                                 if (state.targetLanguages.size > 1) {
                                     OutlinedButton(
-                                        onClick = { state.removeTargetLanguage(lang.id) }
+                                        onClick = { languageToRemove = lang }
                                     ) {
                                         Text("Remove")
                                     }
@@ -352,6 +354,37 @@ fun LanguagesScreen(
                 }
             }
         }
+    }
+
+    languageToRemove?.let { lang ->
+        val count = state.sentences.count { it.targetLanguageId == lang.id }
+        AlertDialog(
+            onDismissRequest = { languageToRemove = null },
+            title = { Text("Remove ${lang.flagEmoji} ${lang.name}?") },
+            text = {
+                Text(
+                    "This will permanently remove ${lang.name} along with its $count sentence(s) and any saved speech audio from your phone."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        state.removeTargetLanguage(lang.id)
+                        languageToRemove = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { languageToRemove = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     editingVoiceLanguage?.let { lang ->

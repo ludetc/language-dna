@@ -41,7 +41,8 @@ data class SentenceItem(
     val longestGapMs: Long = 0L,
     val recentConfidence: Float = 0f,
     val longTermConfidence: Float = 0f,
-    val recentlyForgotten: Boolean = false
+    val recentlyForgotten: Boolean = false,
+    val audioFileName: String? = null
 )
 
 data class SessionSummary(

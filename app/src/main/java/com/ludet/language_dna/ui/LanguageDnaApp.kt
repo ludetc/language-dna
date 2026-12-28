@@ -1,8 +1,12 @@
 package com.ludet.language_dna.ui
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -20,9 +24,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.ludet.language_dna.R
 import com.ludet.language_dna.ui.screens.DashboardScreen
 import com.ludet.language_dna.ui.screens.LanguagesScreen
 import com.ludet.language_dna.ui.screens.PracticeScreen
@@ -41,10 +49,20 @@ fun LanguageDnaApp() {
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "LanguageDNA",
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_brand_logo),
+                            contentDescription = "LanguageDNA logo",
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            text = "LanguageDNA",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 },
                 actions = {
                     Box {

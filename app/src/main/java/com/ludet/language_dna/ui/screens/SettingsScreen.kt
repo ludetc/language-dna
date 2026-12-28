@@ -8,12 +8,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +50,8 @@ fun SettingsScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isErrorStatus by remember { mutableStateOf(false) }
     var isTestingConnection by remember { mutableStateOf(false) }
+    var showResetProgressConfirm by remember { mutableStateOf(false) }
+    var resetFeedback by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier
@@ -221,5 +226,71 @@ fun SettingsScreen(
                 )
             }
         }
+
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Study Progress",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Restart your mastery tracking from scratch. All sentences will return to New while keeping your languages, sentences, saved audio, and Worker settings.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = { showResetProgressConfirm = true },
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Reset All Study Progress")
+                }
+                resetFeedback?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
+
+    if (showResetProgressConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetProgressConfirm = false },
+            title = { Text("Reset All Study Progress?") },
+            text = {
+                Text(
+                    "This will reset all ${state.sentences.size} sentence(s) back to New and clear your attempt history so you can start from scratch. Your languages, sentences, saved audio, and Worker settings will be kept."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        state.resetAllProgress()
+                        showResetProgressConfirm = false
+                        resetFeedback = "All study progress has been reset to New."
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Reset Progress")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetProgressConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

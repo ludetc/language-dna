@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Monochrome outline speech bubble for Android 13+ Material You themed icons -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M41,29 L67,29 A12,12 0 0,1 79,41 L79,57 A12,12 0 0,1 67,69 L47.5,69 L36.5,77.5 C35.1,78.5 33.4,77.3 33.9,75.7 L36.4,68.6 A12,12 0 0,1 29,57 L29,41 A12,12 0 0,1 41,29 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round" />
+
+    <!-- DNA base-pair rungs -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M38.5,41.5 L38.5,56.5 M50,42.8 L50,55.2 M54,41 L54,57 M58,42.8 L58,55.2 M69.5,41.5 L69.5,56.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round" />
+
+    <!-- Intertwined DNA double helix -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M36,40.5 C42,40.5 47,57.5 54,57.5 C61,57.5 66,40.5 72,40.5 M36,57.5 C42,57.5 47,40.5 54,40.5 C61,40.5 66,57.5 72,57.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.8"
+        android:strokeLineCap="round" />
+</vector>
