@@ -75,8 +75,8 @@ fun DashboardScreen(
             }
         }
 
-        // ElevenLabs API Key status banner if not configured yet
-        if (state.elevenLabsApiKey.isBlank()) {
+        // Cloudflare Worker AI Proxy status banner if not configured yet
+        if (!state.isWorkerConfigured) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
@@ -92,13 +92,13 @@ fun DashboardScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "ElevenLabs Speech Not Configured",
+                            text = "AI Backend Proxy Not Configured",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
                         Text(
-                            text = "Add your ElevenLabs API key in Settings to enable natural speech audio.",
+                            text = "Add your Cloudflare Worker URL and App Auth Secret in Settings to enable GPT translations and ElevenLabs speech.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
@@ -106,7 +106,7 @@ fun DashboardScreen(
                     OutlinedButton(
                         onClick = { state.currentDestination = AppDestination.SETTINGS }
                     ) {
-                        Text("Set Key")
+                        Text("Configure")
                     }
                 }
             }
@@ -226,11 +226,25 @@ fun DashboardScreen(
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
-                OutlinedButton(
-                    onClick = { state.currentDestination = AppDestination.SENTENCES },
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Upload CSV / Manage Sentences")
+                    OutlinedButton(
+                        onClick = { state.currentDestination = AppDestination.SENTENCES },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("CSV / Sentences")
+                    }
+                    Button(
+                        onClick = { state.openVoiceCapture() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        val pendingCount = state.untranslatedSentences.size
+                        Text(
+                            if (pendingCount > 0) "🎙️ Record ($pendingCount)" else "🎙️ Record Voice"
+                        )
+                    }
                 }
             }
         }

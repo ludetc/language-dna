@@ -1,0 +1,22 @@
+name = "languagedna-ai-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+# OpenAI translation model (can be changed to gpt-6.1-sol, gpt-6-luna, etc.)
+OPENAI_MODEL = "gpt-6-sol"
+# Reasoning effort for translation: none | low | medium
+OPENAI_REASONING_EFFORT = "none"
+
+# ElevenLabs TTS model (eleven_v4 and eleven_v3 both support Arabic / Moroccan Darija)
+ELEVENLABS_MODEL_ID = "eleven_v4"
+# Fallback voice ID if the app doesn't specify a per-language voice
+ELEVENLABS_DEFAULT_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"
+
+# Must match the Android applicationId sent in X-App-Id
+ALLOWED_APP_ID = "com.ludet.language_dna"
+
+# Required Cloudflare Worker secrets (set via `wrangler secret put <NAME>`):
+# - OPENAI_API_KEY
+# - ELEVENLABS_API_KEY
+# - APP_AUTH_SECRET   (generate with: openssl rand -hex 32)

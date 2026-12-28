@@ -52,3 +52,11 @@ data class SessionSummary(
     val totalCount: Int,
     val timestampMs: Long
 )
+
+data class UntranslatedSentence(
+    val id: String,
+    val nativeText: String,
+    val nativeLanguage: String,
+    val targetLanguageName: String = "",
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)

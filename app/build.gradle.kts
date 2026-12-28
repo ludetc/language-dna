@@ -1,7 +1,22 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
+
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun escapeBuildConfigString(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+val workerBaseUrl = escapeBuildConfigString(localProps.getProperty("worker.baseUrl", "").trim())
+val workerAppSecret = escapeBuildConfigString(localProps.getProperty("worker.appSecret", "").trim())
 
 android {
     namespace = "com.ludet.language_dna"
@@ -17,6 +32,9 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "WORKER_BASE_URL", "\"$workerBaseUrl\"")
+        buildConfigField("String", "WORKER_APP_SECRET", "\"$workerAppSecret\"")
     }
 
     buildTypes {
@@ -33,6 +51,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

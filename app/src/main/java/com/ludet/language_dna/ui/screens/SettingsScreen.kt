@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -25,16 +26,27 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.ludet.language_dna.ui.LanguageDnaState
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
     state: LanguageDnaState,
     modifier: Modifier = Modifier
 ) {
-    var apiKeyDraft by remember(state.elevenLabsApiKey) { mutableStateOf(state.elevenLabsApiKey) }
-    var voiceIdDraft by remember(state.elevenLabsDefaultVoiceId) { mutableStateOf(state.elevenLabsDefaultVoiceId) }
-    var showApiKey by remember { mutableStateOf(false) }
-    var savedMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    var workerUrlDraft by remember(state.workerBaseUrl) { mutableStateOf(state.workerBaseUrl) }
+    var appSecretDraft by remember(state.workerAppSecret) { mutableStateOf(state.workerAppSecret) }
+    var voiceIdDraft by remember(state.elevenLabsDefaultVoiceId) {
+        mutableStateOf(state.elevenLabsDefaultVoiceId)
+    }
+    var modelIdDraft by remember(state.elevenLabsModelId) {
+        mutableStateOf(state.elevenLabsModelId)
+    }
+    var showSecret by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isErrorStatus by remember { mutableStateOf(false) }
+    var isTestingConnection by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -49,26 +61,38 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "ElevenLabs Speech Configuration",
+                    text = "AI Backend Proxy (Cloudflare Worker)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Enter your ElevenLabs API key to synthesize natural speech for your desired languages.",
+                    text = "OpenAI (gpt-6-sol translation) and ElevenLabs (target-language speech) are proxied through your Cloudflare Worker with HMAC request signing so API keys stay off the device.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 OutlinedTextField(
-                    value = apiKeyDraft,
+                    value = workerUrlDraft,
                     onValueChange = {
-                        apiKeyDraft = it
-                        savedMessage = null
+                        workerUrlDraft = it
+                        statusMessage = null
                     },
-                    label = { Text("ElevenLabs API Key") },
-                    placeholder = { Text("xi-api-key...") },
+                    label = { Text("Cloudflare Worker URL") },
+                    placeholder = { Text("https://languagedna-ai-proxy.<subdomain>.workers.dev") },
                     singleLine = true,
-                    visualTransformation = if (showApiKey) {
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = appSecretDraft,
+                    onValueChange = {
+                        appSecretDraft = it
+                        statusMessage = null
+                    },
+                    label = { Text("App Auth Secret (APP_AUTH_SECRET)") },
+                    placeholder = { Text("Shared HMAC secret configured in Cloudflare") },
+                    singleLine = true,
+                    visualTransformation = if (showSecret) {
                         VisualTransformation.None
                     } else {
                         PasswordVisualTransformation()
@@ -77,13 +101,31 @@ fun SettingsScreen(
                 )
 
                 OutlinedTextField(
+                    value = modelIdDraft,
+                    onValueChange = {
+                        modelIdDraft = it
+                        statusMessage = null
+                    },
+                    label = { Text("ElevenLabs Model ID") },
+                    placeholder = { Text("eleven_v4 (or eleven_v3)") },
+                    supportingText = {
+                        Text("Both eleven_v4 and eleven_v3 support Arabic / Moroccan Darija.")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
                     value = voiceIdDraft,
                     onValueChange = {
                         voiceIdDraft = it
-                        savedMessage = null
+                        statusMessage = null
                     },
                     label = { Text("Default ElevenLabs Voice ID") },
-                    placeholder = { Text("21m00Tcm4TlvDq8ikWAM") },
+                    placeholder = { Text(LanguageDnaState.DEFAULT_ELEVENLABS_VOICE_ID) },
+                    supportingText = {
+                        Text("You can override this per language (e.g. a Darija voice) in the Languages tab.")
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -93,15 +135,21 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { showApiKey = !showApiKey },
+                        onClick = { showSecret = !showSecret },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(if (showApiKey) "Hide Key" else "Show Key")
+                        Text(if (showSecret) "Hide Secret" else "Show Secret")
                     }
                     Button(
                         onClick = {
-                            state.saveElevenLabsSettings(apiKeyDraft, voiceIdDraft)
-                            savedMessage = "ElevenLabs API settings saved!"
+                            state.saveWorkerSettings(
+                                baseUrl = workerUrlDraft,
+                                appSecret = appSecretDraft,
+                                defaultVoiceId = voiceIdDraft,
+                                modelId = modelIdDraft
+                            )
+                            isErrorStatus = false
+                            statusMessage = "Worker proxy settings saved."
                         },
                         modifier = Modifier.weight(1f)
                     ) {
@@ -109,11 +157,44 @@ fun SettingsScreen(
                     }
                 }
 
-                savedMessage?.let { msg ->
+                OutlinedButton(
+                    onClick = {
+                        state.saveWorkerSettings(
+                            baseUrl = workerUrlDraft,
+                            appSecret = appSecretDraft,
+                            defaultVoiceId = voiceIdDraft,
+                            modelId = modelIdDraft
+                        )
+                        isTestingConnection = true
+                        statusMessage = null
+                        scope.launch {
+                            state.testWorkerConnection()
+                                .onSuccess { info ->
+                                    isErrorStatus = false
+                                    statusMessage = "Connected to ${info.service} • GPT: ${info.openaiModel} • TTS: ${info.elevenLabsModel}"
+                                }
+                                .onFailure { err ->
+                                    isErrorStatus = true
+                                    statusMessage = "Connection failed: ${err.localizedMessage ?: "Unknown error"}"
+                                }
+                            isTestingConnection = false
+                        }
+                    },
+                    enabled = !isTestingConnection && workerUrlDraft.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (isTestingConnection) "Testing Connection…" else "Test Worker Connection")
+                }
+
+                statusMessage?.let { msg ->
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (isErrorStatus) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
                         fontWeight = FontWeight.Medium
                     )
                 }

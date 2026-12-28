@@ -17,24 +17,33 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ludet.language_dna.model.StudyMode
+import com.ludet.language_dna.speech.TtsAudioPlayer
 import com.ludet.language_dna.ui.AppDestination
 import com.ludet.language_dna.ui.LanguageDnaState
+import kotlinx.coroutines.launch
 
 @Composable
 fun PracticeScreen(
     state: LanguageDnaState,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val audioPlayer = remember(context) { TtsAudioPlayer(context) }
+
     val activeLang = state.activeTargetLanguage
     val allSentences = state.sentencesForActiveLanguage()
 
@@ -51,7 +60,19 @@ fun PracticeScreen(
     var isTranslationRevealed by remember(currentIndex) { mutableStateOf(false) }
     var sessionCorrect by remember(state.selectedStudyMode, state.activeTargetLanguageId) { mutableIntStateOf(0) }
     var sessionTotal by remember(state.selectedStudyMode, state.activeTargetLanguageId) { mutableIntStateOf(0) }
+    var isGeneratingSpeech by remember { mutableStateOf(false) }
+    var isPlayingSpeech by remember { mutableStateOf(false) }
     var speechStatusMessage by remember { mutableStateOf<String?>(null) }
+    var isSpeechError by remember { mutableStateOf(false) }
+
+    DisposableEffect(audioPlayer) {
+        onDispose { audioPlayer.release() }
+    }
+
+    fun stopSpeechPlayback() {
+        audioPlayer.stop()
+        isPlayingSpeech = false
+    }
 
     Column(
         modifier = modifier
@@ -67,7 +88,10 @@ fun PracticeScreen(
             StudyMode.entries.forEach { mode ->
                 FilterChip(
                     selected = state.selectedStudyMode == mode,
-                    onClick = { state.selectedStudyMode = mode },
+                    onClick = {
+                        stopSpeechPlayback()
+                        state.selectedStudyMode = mode
+                    },
                     label = { Text(mode.title) }
                 )
             }
@@ -104,11 +128,11 @@ fun PracticeScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Upload a CSV file with your native (${state.nativeLanguageName}) and ${activeLang.name} sentences to begin practicing.",
+                        text = "Upload a CSV file or translate voice sentences in ${state.nativeLanguageName} into ${activeLang.name} to begin practicing.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Button(onClick = { state.currentDestination = AppDestination.SENTENCES }) {
-                        Text("Go to CSV Upload")
+                        Text("Go to Sentences")
                     }
                 }
             }
@@ -160,25 +184,99 @@ fun PracticeScreen(
                     )
                 }
 
-                // ElevenLabs TTS Play Button
+                // ElevenLabs TTS Play Button (proxied via Cloudflare Worker, cached on-device)
                 OutlinedButton(
                     onClick = {
-                        speechStatusMessage = if (state.elevenLabsApiKey.isBlank()) {
-                            "Please enter your ElevenLabs API key in Settings first."
-                        } else {
-                            "ElevenLabs TTS ready for \"${currentSentence.targetText}\" (API integration next step)."
+                        if (isPlayingSpeech) {
+                            stopSpeechPlayback()
+                            return@OutlinedButton
+                        }
+                        val voiceId = state.effectiveVoiceIdFor(activeLang)
+                        val modelId = state.elevenLabsModelId
+                        val cachedFile = audioPlayer.getCachedAudio(
+                            text = currentSentence.targetText,
+                            voiceId = voiceId,
+                            modelId = modelId,
+                            languageCode = activeLang.code
+                        )
+
+                        if (cachedFile != null) {
+                            speechStatusMessage = null
+                            isSpeechError = false
+                            audioPlayer.playFile(
+                                file = cachedFile,
+                                onPlaybackStarted = { isPlayingSpeech = true },
+                                onPlaybackCompleted = { isPlayingSpeech = false },
+                                onError = { msg ->
+                                    isPlayingSpeech = false
+                                    isSpeechError = true
+                                    speechStatusMessage = msg
+                                }
+                            )
+                            return@OutlinedButton
+                        }
+
+                        if (!state.isWorkerConfigured) {
+                            isSpeechError = true
+                            speechStatusMessage = "Configure your Cloudflare Worker URL and App Auth Secret in Settings first."
+                            return@OutlinedButton
+                        }
+
+                        isGeneratingSpeech = true
+                        isSpeechError = false
+                        speechStatusMessage = null
+
+                        scope.launch {
+                            state.synthesizeTargetSpeech(
+                                text = currentSentence.targetText,
+                                targetLanguage = activeLang
+                            ).onSuccess { audioBytes ->
+                                val savedFile = audioPlayer.saveToCache(
+                                    audioBytes = audioBytes,
+                                    text = currentSentence.targetText,
+                                    voiceId = voiceId,
+                                    modelId = modelId,
+                                    languageCode = activeLang.code
+                                )
+                                isGeneratingSpeech = false
+                                audioPlayer.playFile(
+                                    file = savedFile,
+                                    onPlaybackStarted = { isPlayingSpeech = true },
+                                    onPlaybackCompleted = { isPlayingSpeech = false },
+                                    onError = { msg ->
+                                        isPlayingSpeech = false
+                                        isSpeechError = true
+                                        speechStatusMessage = msg
+                                    }
+                                )
+                            }.onFailure { err ->
+                                isGeneratingSpeech = false
+                                isSpeechError = true
+                                speechStatusMessage = err.localizedMessage ?: "Failed to generate speech."
+                            }
                         }
                     },
+                    enabled = !isGeneratingSpeech,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("🔊 Play Speech (ElevenLabs)")
+                    Text(
+                        when {
+                            isGeneratingSpeech -> "⏳ Generating ${activeLang.name} speech…"
+                            isPlayingSpeech -> "⏹️ Stop Audio"
+                            else -> "🔊 Play ${activeLang.name} Speech"
+                        }
+                    )
                 }
 
                 speechStatusMessage?.let { msg ->
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
+                        color = if (isSpeechError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.secondary
+                        }
                     )
                 }
 
@@ -210,9 +308,11 @@ fun PracticeScreen(
                     ) {
                         Button(
                             onClick = {
+                                stopSpeechPlayback()
                                 state.recordAttempt(currentSentence.id, isCorrect = false)
                                 sessionTotal++
                                 speechStatusMessage = null
+                                isSpeechError = false
                                 currentIndex = (currentIndex + 1) % practiceQueue.size
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -224,10 +324,12 @@ fun PracticeScreen(
                         }
                         Button(
                             onClick = {
+                                stopSpeechPlayback()
                                 state.recordAttempt(currentSentence.id, isCorrect = true)
                                 sessionCorrect++
                                 sessionTotal++
                                 speechStatusMessage = null
+                                isSpeechError = false
                                 currentIndex = (currentIndex + 1) % practiceQueue.size
                             },
                             modifier = Modifier.weight(1f)
